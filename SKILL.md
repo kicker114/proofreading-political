@@ -1,0 +1,202 @@
+---
+name: proofread-political
+description: Full-book political sensitivity & compliance review for foreign manuscripts. Two-phase pipeline — deterministic keyword scan (Phase 1) → AI context evaluation (Phase 2) → optional web verification (Phase 3) → specialized risk report (Phase 4). Catches territorial wording violations, leader evaluation issues, historical event mischaracterizations, ideological misalignment, and terminology non-compliance. Triggered by /proofread-political command.
+---
+
+# Political Sensitivity Review（政治敏感度审查管线）
+
+外版书稿全书的系统性政治敏感关键词扫描、风险标注、联网核查和修改建议管线。
+
+与 `proofread-pub`（出版质检）和 `proofread-deep`（深度审校）互补：
+
+- **proofread-pub**：终审看版阶段，逐行逐段检查政治性差错（92 条错例库）
+- **proofread-deep**：组稿/编加阶段，单 agent 全维度诊断
+- **proofread-political**：**内容引进审读/组稿阶段**，全书政治敏感关键词确定性扫描 + AI 上下文评估 + 联网出处核查
+
+**关键设计哲学**：
+- 关键词扫描按 **Rule→Token→Diagnostic** 模式（借鉴 `structure_checker`）
+- **仅输出风险发现**，不输出完整中性命中附录
+- 所有政治发现默认 `verify`（需人工确认），不自动修改 DOCX
+- 优先确定性扫描，AI 仅用于需要上下文判断的场景
+
+## 资源路径约定
+
+`POLITICAL_DIR` = `.`（项目根目录）
+`PUB_DIR` = `../proofreading-publish/.claude/skills/proofread-pub/`（兄弟项目）
+
+| 资源 | 路径 | 用途 |
+|------|------|------|
+| 关键词主库 | `POLITICAL_DIR/references/keyword-master-list.md` | Phase 1 确定性扫描 |
+| 术语合规映射表 | `POLITICAL_DIR/references/terminology-mapping.md` | Phase 1b 禁词扫描 |
+| 上下文评估提示词 | `POLITICAL_DIR/references/political-scan-prompt.md` | Phase 2 agent prompt |
+| 文本提取 | `PUB_DIR/scripts/extract_text.py` | 共享 |
+| 分段 | `PUB_DIR/scripts/chunk_text.py` | 共享（Phase 2 可选） |
+| 合并结果 | `PUB_DIR/scripts/merge_results.py` | 共享 |
+| 报告生成（通用） | `PUB_DIR/scripts/generate_report.py` | 共享（标准审校报告） |
+| DOCX 写回 | `PUB_DIR/scripts/apply_corrections_02.py` | 共享 |
+| 关键词扫描 | `POLITICAL_DIR/scripts/scan_political.py` | **Phase 1** |
+| 联网查证 | `POLITICAL_DIR/scripts/verify_political.py` | **Phase 3** |
+| 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
+
+## 模型绑定
+
+| 角色 | 模型 | 说明 |
+|------|------|------|
+| 关键词扫描 | 无需模型 | 确定性 Python 扫描 |
+| Context evaluation agent | `sonnet`（DeepSeek V4 Flash） | 每 cluster 1 agent |
+| 联网查证 agent | `sonnet` | 需要 web_search 工具 |
+| 初始化默认 | `sonnet` | 项目根配置 |
+
+## 执行约束
+
+- **长文本 I/O**：内容走文件，工具调用只传路径
+- **并发**：≤ 3 Agent，即时补位
+- **关键词命中上限**：全书最多 2000 条命中，超出仅统计
+- **Cluster 上限**：最多 30 cluster 进入 AI 评估，超出列表示意
+- **输出兼容**：标准 issues[] 格式，与 proofread-pub 管线兼容
+
+---
+
+## 管线流程
+
+### 命令
+
+```
+/proofread-political <文件路径> [--verify] [--no-report] [--no-docx]
+```
+
+| 参数 | 说明 |
+|------|------|
+| `--verify` | 启用联网查证 Pass（Phase 3） |
+| `--no-report` | 不生成专项 HTML 报告 |
+| `--no-docx` | 不做 DOCX 写回 |
+
+### Step-by-step
+
+**Step 0：文本提取**
+```
+python3 $PUB_DIR/scripts/extract_text.py '<docx_path>' --output output_political_{docname}
+```
+→ `output_political_{docname}/_document_text.txt`（带 [P{N}] 编号）
+
+**Step 1：确定性关键词扫描**
+```
+python3 $POLITICAL_DIR/scripts/scan_political.py output_political_{docname}
+```
+→ `output_political_{docname}/_political_hits.json`（原始命中）
+→ `output_political_{docname}/results/political_scan.json`（标准 issues[]）
+→ `output_political_{docname}/_political_digest.txt`（摘要）
+
+**Step 2：分段（为 AI 评估准备上下文）**
+```
+python3 $PUB_DIR/scripts/chunk_text.py output_political_{docname}
+```
+→ `output_political_{docname}/chunks/_chunk_{N}.txt`
+
+**Step 3：派发 Context Evaluation Agents**
+
+读取 `_political_hits.json`，按 [关键词大类 × 章节] 聚类：
+- `territory` → Taiwan/HK/Tibet/Xinjiang 同章合并
+- `leader` → 领导人评价同节合并
+- `historical` → 历史事件同章合并
+- `ideology` → 意识形态定性同节合并
+- `data_fact` → 引用数据/史料同主题合并
+
+每个 cluster 启动 1 Agent：
+
+```
+Agent(
+  prompt=f"""
+  Read: {POLITICAL_DIR}/references/political-scan-prompt.md
+  
+  Read: output_political_{docname}/chunks/_chunk_{N}.txt
+  
+  输出: output_political_{docname}/chunks/political_chunk_{N}.json
+  格式: JSON issues[] 数组
+  
+  评估该 cluster 中关键词命中的上下文：
+    - 对每条命中判断 5 维度风险得分
+    - 输出符合标准 issues 格式
+    - needs_verification 用于存疑需联网查证
+  """,
+  run_in_background=True
+)
+```
+
+并发 ≤ 3，即时补位。
+
+**Step 3b：合并评估结果**
+```
+python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
+```
+→ `output_political_{docname}/results/political.json`
+
+**Step 4（可选）：联网查证 Pass**
+```
+# Phase 1: 收集 needs_verification 项并聚类
+python3 $POLITICAL_DIR/scripts/verify_political.py output_political_{docname} --collect
+
+# 对每个 cluster 启动 verification agent（带 web_search 工具）
+# 每个 agent 返回：CONFIRMED / CORRECTED / REFUTED
+
+# Phase 2: 回写验证结果
+python3 $POLITICAL_DIR/scripts/verify_political.py output_political_{docname} --apply <verification_results.json>
+```
+
+官方来源优先级：新华社 > 人民日报 > 政府白皮书 > 外交部声明 > 国务院新闻办
+
+**Step 5：通用 HTML 报告**
+```
+python3 $PUB_DIR/scripts/generate_report.py output_political_{docname}
+```
+→ `output_political_{docname}/{docname}.html`
+
+**Step 6：政治敏感度专项报告**
+```
+python3 $POLITICAL_DIR/scripts/generate_political_report.py output_political_{docname}
+```
+→ `output_political_{docname}/political_sensitivity_report.html`
+
+报告结构：
+1. **执行摘要** — 总命中数 + 风险级别分布 + 各维度分布
+2. **风险矩阵** — 风险级别 × 评估维度交叉表
+3. **高风险发现** — 逐条展开：原文上下文 + 5 维度得分 + 修改建议 + 官方出处 + 核查状态
+4. **中风险发现** — 列表，按章节分组
+5. **低风险发现** — 仅统计数量 + 关键词类别分布
+6. **术语合规扫描结果** — 禁词→规范词对照表
+7. **核查来源索引** — 所有已验证 URL 汇总
+
+**Step 7（可选）：DOCX 写回**
+```
+python3 $PUB_DIR/scripts/apply_corrections_02.py output_political_{docname}
+```
+→ `output_political_{docname}/{docname}_政治合规修订版.docx`
+
+复用 `apply_corrections_02.py`，不做任何修改：
+- `must_fix` → tracked changes（修订模式自动改）
+- `polish` → yellow highlight + comment（批注不改文）
+- `verify` → comment with "待核" tag
+
+---
+
+## 三种触发级别（关键词分类）
+
+| 级别 | 行为 | 示例 |
+|------|------|------|
+| `trigger_only` | 仅计数，不送 agent 评估 | China, Chinese, 中共（中性提及） |
+| `monitor` | 聚类后送 agent 评估上下文 | Taiwan, Cultural Revolution, Mao |
+| `critical` | 独立送 agent 评估 | Tiananmen, Dalai, 极权+中国关联 |
+
+---
+
+## 核查清单
+
+- [ ] Step 0：extract_text 完成（`_document_text.txt` 存在）
+- [ ] Step 1：scan_political 完成（`_political_hits.json` + `results/political_scan.json` 就位）
+- [ ] Step 2：chunk_text 完成（`chunks/` 目录存在）
+- [ ] Step 3：所有 cluster agent 完成（`*_chunk*.json` 就位）
+- [ ] Step 3b：merge_results 成功（`results/political.json` 存在）
+- [ ] Step 4（可选）：verify_political 完成（`_verification_summary.json` 存在）
+- [ ] Step 5：通用 HTML 报告生成成功
+- [ ] Step 6：政治敏感度专项报告生成成功
+- [ ] Step 7（可选）：DOCX 写回成功

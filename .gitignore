@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# macOS
+.DS_Store
+
+# 审校工作目录
+output_*/
+
+# 本地 venv
+.venv/
+venv/
+
+# 源文档（工作文件不入库）
+*.docx
