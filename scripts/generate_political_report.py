@@ -106,7 +106,10 @@ def generate_report(output_dir: str):
         if sev in severity_counts:
             severity_counts[sev] += 1
 
-    verified_count = sum(1 for f in findings if f.get('verification_status') in ('confirmed', 'corrected'))
+    verified_count = sum(1 for f in findings if (
+        f.get('verification_status') in ('confirmed', 'corrected')
+        or bool(f.get('source_urls'))   # 联网通读审校 findings 用 source_urls 而非 verification_status
+    ))
     refuted_count = sum(1 for f in findings if f.get('verification_status') == 'refuted')
     pending_count = sum(1 for f in findings if f.get('needs_verification'))
 
