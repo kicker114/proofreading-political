@@ -75,7 +75,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 参数 | 说明 |
 |------|------|
 | `--verify` | 启用联网查证 Pass（Phase 3） |
-| `--online` | 启用联网通读审校 Pass（Step 3.5）：时效性/政策口径/领导人讲话/概念常识，V4-flash 联网核实后修订+批注 |
+| `--online` | 启用联网通读审校 Pass（Step 3.5）：七维审校，V4-flash 联网核实后修订+批注 |
 | `--no-report` | 不生成专项 HTML 报告 |
 | `--no-docx` | 不做 DOCX 写回 |
 
@@ -157,7 +157,7 @@ python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docna
 # 2. 执行 _online_review_plan.txt：
 #    - 先派发 Agent 0 书稿画像（读全文 → _online_book_profile.md，判断时效性语境）
 #    - 再逐批派发 chunk agents（≤3 并发、即时补位）→ chunks/political_online_chunk{N}.json
-#    每个 agent 按 references/online-review-prompt.md 四维审校，
+#    每个 agent 按 references/online-review-prompt.md 七维审校，
 #    用 web_search / web_fetch 联网核实官方来源，source_urls 必填；未查到出处不得标 must_fix。
 
 # 3. 合并 + 证据门禁
