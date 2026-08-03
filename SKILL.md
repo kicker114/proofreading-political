@@ -33,7 +33,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 分段 | `PUB_DIR/scripts/chunk_text.py` | 共享（Phase 2 可选） |
 | 合并结果 | `PUB_DIR/scripts/merge_results.py` | 共享 |
 | 报告生成（通用） | `PUB_DIR/scripts/generate_report.py` | 共享（标准审校报告） |
-| DOCX 写回 | `PUB_DIR/scripts/apply_corrections_02.py` | 共享 |
+| DOCX 写回 | `PUB_DIR/scripts/apply_corrections_officecli.py` | 共享（字符级修订+批注，须 `--source` 定位源文档） |
 | 关键词扫描 | `POLITICAL_DIR/scripts/scan_political.py` | **Phase 1** |
 | 联网查证 | `POLITICAL_DIR/scripts/verify_political.py` | **Phase 3** |
 | 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
@@ -168,14 +168,18 @@ python3 $POLITICAL_DIR/scripts/generate_political_report.py output_political_{do
 
 **Step 7（可选）：DOCX 写回**
 ```
-python3 $PUB_DIR/scripts/apply_corrections_02.py output_political_{docname}
+python3 $PUB_DIR/scripts/apply_corrections_officecli.py output_political_{docname} \
+  --source '<docx_path>' \
+  --out "output_political_{docname}/{docname}_政治合规修订版.docx" \
+  --author 政治审校
 ```
 → `output_political_{docname}/{docname}_政治合规修订版.docx`
 
-复用 `apply_corrections_02.py`，不做任何修改：
-- `must_fix` → tracked changes（修订模式自动改）
+使用 `apply_corrections_officecli.py`（字符级叠加修订，保留既有修订痕迹）：
+- `must_fix` → 字符级 tracked changes（Word 只标变化的字）
 - `polish` → yellow highlight + comment（批注不改文）
 - `verify` → comment with "待核" tag
+- **须 `--source` 显式指定源文档**（政治 output 前缀与默认匹配失配）
 
 ---
 
