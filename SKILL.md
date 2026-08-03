@@ -206,18 +206,21 @@ python3 $POLITICAL_DIR/scripts/generate_political_report.py output_political_{do
 7. **核查来源索引** — 所有已验证 URL 汇总
 
 **Step 7（可选）：DOCX 写回**
+
 ```
 python3 $PUB_DIR/scripts/apply_corrections_officecli.py output_political_{docname} \
   --source '<docx_path>' \
   --out "output_political_{docname}/{docname}_政治合规修订版.docx" \
-  --author 政治审校
+  --author 政治审校 \
+  --revise-classes must_fix,polish
 ```
 → `output_political_{docname}/{docname}_政治合规修订版.docx`
 
 使用 `apply_corrections_officecli.py`（字符级叠加修订，保留既有修订痕迹）：
 - `must_fix` → 字符级 tracked changes（Word 只标变化的字）
-- `polish` → yellow highlight + comment（批注不改文）
-- `verify` → comment with "待核" tag
+- `polish` → **字符级修订 + 批注**（`--revise-classes must_fix,polish` 启用；`compute_minimal_change` 只标变化字词，如"并非灾难"→"影响相对有限"；振幅门禁超限时降级为仅批注）
+- `verify` → comment with "待核" tag（不改文）
+- **`--revise-classes must_fix,polish`**：默认只改 must_fix；加 polish 后润色也直接字符级修订。若希望 polish 保持只批注，去掉此参数即可
 - **须 `--source` 显式指定源文档**（政治 output 前缀与默认匹配失配）
 - 跑了 `--online` 时，`results/political_online.json` 会自动被 `load_findings` 一并读入写回（联网 findings 的 must_fix 已过证据门禁）
 
