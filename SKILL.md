@@ -39,6 +39,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 联网查证 | `POLITICAL_DIR/scripts/verify_political.py` | **Phase 3** |
 | 联网审校协议 | `POLITICAL_DIR/references/online-review-prompt.md` | **联网通读审校 Pass** agent prompt（七维） |
 | 联网调度 | `POLITICAL_DIR/scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` |
+| 联网编排 | `POLITICAL_DIR/.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（自动并行） |
 | 证据门禁 | `POLITICAL_DIR/scripts/gate_online_findings.py` | 联网 findings 门禁（无出处 must_fix 降级 verify） |
 | 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
 
@@ -165,6 +166,21 @@ python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
 python3 $POLITICAL_DIR/scripts/gate_online_findings.py output_political_{docname}
 ```
 → `results/political_online.json`（must_fix 已过证据门禁）+ `_online_gate_report.json`（审计）
+
+**方式 B（推荐，workflow 一键）**：人工派发可改为调用 `.claude/workflows/online-review.js`，由 workflow 自动并行派发画像 agent + Phase2 评估 + 每 chunk 七维联网 agent（带进度树与 resume 续跑缓存）：
+```
+# 用 dispatch --list 拿到 chunk 编号（含政治命中 chunk 供 Phase2）
+python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --list
+
+# 在项目目录 claude 会话内调用
+Workflow({name: 'online-review',
+          args: { outputDir: 'output_political_{docname}',
+                  projectDir: '<POLITICAL_DIR 绝对路径>',
+                  chunks: [1, 2, ...],       # 全部 chunk
+                  p2Chunks: [命中chunk],      # Phase2 覆盖（可选）
+                  model: 'flash' }})
+```
+workflow 完成后回到方式 A 的第 3 步（merge + gate）+ Step 7 写回。
 
 门禁为**类型感知**：事实型（政策口径/讲话/引述/概念）必须联网出处；自证型（逻辑连贯/术语一致/时效淡化）凭 reason 中「上文/下文/前后矛盾」等书稿内部对照依据即可通过。
 

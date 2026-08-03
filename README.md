@@ -52,9 +52,11 @@
 # 1. 生成调度计划（书稿画像 agent + 每 chunk 联网 agent）
 python3 scripts/dispatch_online_review.py output_political_{docname} --model flash
 
-# 2. 执行 _online_review_plan.txt：
+# 2. 执行 _online_review_plan.txt（或方式 B 用 workflow 一键自动派发）：
 #    - 先派发 Agent 0 书稿画像（读全文 → _online_book_profile.md，含全书术语/职务/引文要点）
 #    - 再逐批派发 chunk agents（≤3 并发）→ chunks/political_online_chunk{N}.json
+#    方式 B（推荐）：Workflow({name: 'online-review', args: {outputDir, projectDir, chunks, p2Chunks}})
+#      由 .claude/workflows/online-review.js 自动并行画像 + Phase2 + 每 chunk 七维 agent
 
 # 3. 合并 + 证据门禁
 python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/merge_results.py output_political_{docname}
@@ -100,6 +102,7 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corre
 | 关键词扫描 | `scripts/scan_political.py` | Phase 1 |
 | 联网查证 | `scripts/verify_political.py` | Phase 3 |
 | **联网调度** | `scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` |
+| **联网编排** | `.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（自动并行） |
 | **证据门禁** | `scripts/gate_online_findings.py` | 联网 findings 门禁 |
 | 专项报告 | `scripts/generate_political_report.py` | Phase 4 |
 
