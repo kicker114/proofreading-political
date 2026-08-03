@@ -44,10 +44,17 @@ def load_text(path: str) -> str:
 
 
 def collect_findings(results_dir: str):
-    """Collect all issues from results/*.json files."""
+    """Collect all issues from results/*.json files.
+
+    含联网通读审校 Pass 的四类中文 category（写回批注标题用中文更可读）。
+    """
     findings = []
     if not os.path.exists(results_dir):
         return findings
+
+    # 联网通读审校 Pass 的七类 category（online-review-prompt.md）
+    online_categories = ('时效性纠偏', '政策口径对齐', '领导人讲话核实', '概念常识纠错',
+                         '逻辑连贯性', '术语一致性', '重要文件引述')
 
     for fname in sorted(os.listdir(results_dir)):
         if not fname.endswith('.json'):
@@ -62,7 +69,8 @@ def collect_findings(results_dir: str):
 
         issues = data.get('issues', []) if isinstance(data, dict) else []
         for issue in issues:
-            if issue.get('category') == 'political' or issue.get('category', '').startswith('political'):
+            cat = issue.get('category', '')
+            if cat == 'political' or cat.startswith('political') or cat in online_categories:
                 issue['_source_file'] = fname
                 findings.append(issue)
 
@@ -123,7 +131,22 @@ def generate_report(output_dir: str):
         if not dim:
             # infer from issue_type
             it = f.get('issue_type', '')
-            if 'territory' in it or 'territory' in f.get('keyword', ''):
+            # 联网通读审校七维先判（更具体；'leader_speech' 须在 'leader' 前）
+            if 'timeliness' in it:
+                dim = 'timeliness'
+            elif 'policy' in it:
+                dim = 'policy_alignment'
+            elif 'leader_speech' in it:
+                dim = 'leader_speech'
+            elif 'concept' in it:
+                dim = 'concept_error'
+            elif 'logic' in it:
+                dim = 'logic_coherence'
+            elif 'term' in it:
+                dim = 'term_consistency'
+            elif 'quote' in it:
+                dim = 'quote_accuracy'
+            elif 'territory' in it or 'territory' in f.get('keyword', ''):
                 dim = 'sensitive_topic'
             elif 'leader' in it:
                 dim = 'historical_figure'
@@ -144,6 +167,13 @@ def generate_report(output_dir: str):
         'sensitive_topic': '敏感议题处理',
         'ideology': '意识形态一致性',
         'data_reliability': '引用数据可靠性',
+        'timeliness': '时效性纠偏',
+        'policy_alignment': '政策口径对齐',
+        'leader_speech': '领导人讲话核实',
+        'concept_error': '概念常识纠错',
+        'logic_coherence': '逻辑连贯性',
+        'term_consistency': '术语一致性',
+        'quote_accuracy': '重要文件引述核查',
         'other': '其他',
     }
 

@@ -1,6 +1,6 @@
 ---
 name: proofread-political
-description: Full-book political sensitivity & compliance review for foreign manuscripts. Two-phase pipeline — deterministic keyword scan (Phase 1) → AI context evaluation (Phase 2) → optional web verification (Phase 3) → specialized risk report (Phase 4). Catches territorial wording violations, leader evaluation issues, historical event mischaracterizations, ideological misalignment, and terminology non-compliance. Triggered by /proofread-political command.
+description: Full-book political sensitivity & compliance review for foreign manuscripts. Two-phase pipeline — deterministic keyword scan (Phase 1) → AI context evaluation (Phase 2) → optional web verification (Phase 3) → specialized risk report (Phase 4). Catches territorial wording violations, leader evaluation issues, historical event mischaracterizations, ideological misalignment, and terminology non-compliance. Optional --online pass adds a V4-Flash online read-through review for outdated time-sensitive expressions, latest policy-wording alignment, leader-speech accuracy, and concept/knowledge errors — written back as tracked revisions + comments. Triggered by /proofread-political command.
 ---
 
 # Political Sensitivity Review（政治敏感度审查管线）
@@ -18,6 +18,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 - **仅输出风险发现**，不输出完整中性命中附录
 - 所有政治发现默认 `verify`（需人工确认），不自动修改 DOCX
 - 优先确定性扫描，AI 仅用于需要上下文判断的场景
+- **联网通读审校 Pass（`--online`）例外**：V4-flash 联网核实官方来源后，确定问题标 `must_fix`（字符级修订，编辑可逐条接受/拒绝），存疑仍标 `verify`（待核批注）——受证据门禁约束（无出处不得自动改文）
 
 ## 资源路径约定
 
@@ -36,6 +37,9 @@ description: Full-book political sensitivity & compliance review for foreign man
 | DOCX 写回 | `PUB_DIR/scripts/apply_corrections_officecli.py` | 共享（字符级修订+批注，须 `--source` 定位源文档） |
 | 关键词扫描 | `POLITICAL_DIR/scripts/scan_political.py` | **Phase 1** |
 | 联网查证 | `POLITICAL_DIR/scripts/verify_political.py` | **Phase 3** |
+| 联网审校协议 | `POLITICAL_DIR/references/online-review-prompt.md` | **联网通读审校 Pass** agent prompt（七维） |
+| 联网调度 | `POLITICAL_DIR/scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` |
+| 证据门禁 | `POLITICAL_DIR/scripts/gate_online_findings.py` | 联网 findings 门禁（无出处 must_fix 降级 verify） |
 | 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
 
 ## 模型绑定
@@ -45,7 +49,10 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 关键词扫描 | 无需模型 | 确定性 Python 扫描 |
 | Context evaluation agent | `sonnet`（DeepSeek V4 Flash） | 每 cluster 1 agent |
 | 联网查证 agent | `sonnet` | 需要 web_search 工具 |
+| 联网通读审校 agent | `haiku`（DeepSeek V4 Flash） | `--online`，书稿画像 + 每 chunk 1 agent，需 web_search/web_fetch |
 | 初始化默认 | `sonnet` | 项目根配置 |
+
+> 注：模型档按 `~/.claude/settings.json` 实配解析——`haiku`→`deepseek-v4-flash`、`opus`→`deepseek-v4-pro`（与部分 SKILL 文档标注的别名映射不同，以实配为准）。联网通读审校默认 V4-flash，`dispatch_online_review.py --model pro` 可切 V4 Pro。
 
 ## 执行约束
 
@@ -68,6 +75,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 参数 | 说明 |
 |------|------|
 | `--verify` | 启用联网查证 Pass（Phase 3） |
+| `--online` | 启用联网通读审校 Pass（Step 3.5）：时效性/政策口径/领导人讲话/概念常识，V4-flash 联网核实后修订+批注 |
 | `--no-report` | 不生成专项 HTML 报告 |
 | `--no-docx` | 不做 DOCX 写回 |
 
@@ -131,6 +139,37 @@ python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
 ```
 → `output_political_{docname}/results/political.json`
 
+**Step 3.5（可选）：联网通读审校 Pass**（`--online`）
+
+针对「写稿时成立、出版时已不成立」及严谨性问题，由带 web 工具的 V4-flash agent 联网核实后产出 findings（**七维**）：
+- **时效性纠偏**：淡化过强时间锚点（「现在一提民营企业」→「以往一提民营企业」、「当前/目前/当下」→按语境删/改）；改正可能过时的数据引用；纠正与现状冲突的过时预测
+- **政策法规口径对齐**：匹配最新官方政策/法规表述（如国企分类「商业类/公益类」，2015 年《指导意见》）
+- **领导人讲话核实**：补充讲话时间、核实引用准确性、**职务与时效脱节纠正**（以现任职务回溯过去）
+- **概念/常识纠错**：学术概念张冠李戴（如国企员工≠公务员、「政企分开/政资分开」≠「资企合一」）
+- **逻辑连贯性（重点）**：前后逻辑断裂、前后语义冗余重复、前后矛盾
+- **术语一致性（重点）**：政治/法律/金融核心术语前后统一、用法精准
+- **重要文件引述核查（重点）**：党的重要文献/政府工作报告/白皮书/法律条文等引述**必须联网核查原文**，不一致按原文改正
+
+```
+# 1. 生成调度计划（书稿画像 agent + 每 chunk 联网 agent）
+python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --model flash
+
+# 2. 执行 _online_review_plan.txt：
+#    - 先派发 Agent 0 书稿画像（读全文 → _online_book_profile.md，判断时效性语境）
+#    - 再逐批派发 chunk agents（≤3 并发、即时补位）→ chunks/political_online_chunk{N}.json
+#    每个 agent 按 references/online-review-prompt.md 四维审校，
+#    用 web_search / web_fetch 联网核实官方来源，source_urls 必填；未查到出处不得标 must_fix。
+
+# 3. 合并 + 证据门禁
+python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
+python3 $POLITICAL_DIR/scripts/gate_online_findings.py output_political_{docname}
+```
+→ `results/political_online.json`（must_fix 已过证据门禁）+ `_online_gate_report.json`（审计）
+
+门禁为**类型感知**：事实型（政策口径/讲话/引述/概念）必须联网出处；自证型（逻辑连贯/术语一致/时效淡化）凭 reason 中「上文/下文/前后矛盾」等书稿内部对照依据即可通过。
+
+模型：默认 `haiku`=DeepSeek V4 Flash；`--model pro` 切 V4 Pro。
+
 **Step 4（可选）：联网查证 Pass**
 ```
 # Phase 1: 收集 needs_verification 项并聚类
@@ -180,6 +219,7 @@ python3 $PUB_DIR/scripts/apply_corrections_officecli.py output_political_{docnam
 - `polish` → yellow highlight + comment（批注不改文）
 - `verify` → comment with "待核" tag
 - **须 `--source` 显式指定源文档**（政治 output 前缀与默认匹配失配）
+- 跑了 `--online` 时，`results/political_online.json` 会自动被 `load_findings` 一并读入写回（联网 findings 的 must_fix 已过证据门禁）
 
 ---
 
@@ -200,6 +240,10 @@ python3 $PUB_DIR/scripts/apply_corrections_officecli.py output_political_{docnam
 - [ ] Step 2：chunk_text 完成（`chunks/` 目录存在）
 - [ ] Step 3：所有 cluster agent 完成（`*_chunk*.json` 就位）
 - [ ] Step 3b：merge_results 成功（`results/political.json` 存在）
+- [ ] Step 3.5（可选，`--online`）：dispatch_online_review 完成（`_online_review_plan.txt` 存在）
+- [ ] Step 3.5（可选，`--online`）：书稿画像完成（`_online_book_profile.md` 存在）
+- [ ] Step 3.5（可选，`--online`）：所有 chunk 联网 agent 完成（`chunks/political_online_chunk*.json` 就位）
+- [ ] Step 3.5（可选，`--online`）：merge + gate 完成（`results/political_online.json` + `_online_gate_report.json` 存在）
 - [ ] Step 4（可选）：verify_political 完成（`_verification_summary.json` 存在）
 - [ ] Step 5：通用 HTML 报告生成成功
 - [ ] Step 6：政治敏感度专项报告生成成功
