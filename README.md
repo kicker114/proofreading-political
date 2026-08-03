@@ -16,7 +16,8 @@
 - **Phase 2 AI 上下文评估**：按关键词大类×章节聚类，每 cluster 1 个 agent 做五维风险打分
 - **Phase 3 联网查证**（`--verify`）：`needs_verification` 项聚类 → 带 web 工具 agent 核实 → CONFIRMED/CORRECTED/REFUTED 回写
 - **Step 3.5 联网通读审校 Pass**（`--online`，2026-08-03 新增）：V4-flash 联网核实，把问题写成**修订 + 批注**直接落 docx
-- **Step 7 DOCX 写回**：字符级叠加修订（Word 只标变化的字），保留既有修订人痕迹，编辑逐条接受/拒绝
+- **Step 7 DOCX 写回**：字符级叠加修订（Word 只标变化的字），保留既有修订人痕迹，编辑逐条接受/拒绝；`--revise-classes must_fix,polish` 让 polish 也走字符级修订（2026-08-03 加入）
+- **跨管线叠加**（2026-08-03 验证）：`--source` 指向其他管线（如 pub）的审阅版即可继续叠加，新增批注/修订保留前一轮痕迹（实测 99 pub 批注 + 5 政治批注 = 104 条无冲突）
 
 ## 快速开始
 
@@ -60,10 +61,12 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/merge_resul
 python3 scripts/gate_online_findings.py output_political_{docname}
 
 # 4. DOCX 写回（自动读入 results/political_online.json）
+#    --revise-classes must_fix,polish：polish 也走字符级修订（2026-08-03 加入）
 python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corrections_officecli.py output_political_{docname} \
   --source '<docx_path>' \
   --out "output_political_{docname}/{docname}_政治合规修订版.docx" \
-  --author 政治审校
+  --author 政治审校 \
+  --revise-classes must_fix,polish
 ```
 
 ### 证据门禁（类型感知）
