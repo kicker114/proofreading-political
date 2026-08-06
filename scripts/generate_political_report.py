@@ -211,6 +211,11 @@ def generate_report(output_dir: str):
   .stat-card.medium .value {{ color: #f39c12; }}
   .stat-card.info .value {{ color: #3498db; }}
 
+  /* Verification coverage banner */
+  .banner {{ padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; line-height: 1.5; }}
+  .banner-ok {{ background: #eafaf1; border-left: 4px solid #27ae60; color: #1e8449; }}
+  .banner-warn {{ background: #fef9e7; border-left: 4px solid #f1c40f; color: #7d6608; }}
+
   /* Section */
   .section {{ background: #fff; border-radius: 8px; padding: 24px; margin-bottom: 20px;
               box-shadow: 0 1px 3px rgba(0,0,0,0.08); }}
@@ -309,6 +314,45 @@ def generate_report(output_dir: str):
   </div>
 </div>
 """)
+
+    # ── Verification coverage banner ──
+    summary_stats = {}
+    summary_path = os.path.join(output_dir, 'results', '_verification_summary.json')
+    if os.path.exists(summary_path):
+        try:
+            summary_stats = load_json(summary_path).get('stats', {})
+        except (AttributeError, TypeError):
+            summary_stats = {}
+    applied = sum(summary_stats.get(k, 0) or 0
+                  for k in ('confirmed', 'corrected', 'refuted'))
+    rejected = summary_stats.get('rejected_no_source', 0) or 0
+    plan_pending = 0
+    plan_path = os.path.join(output_dir, '_verification_plan.json')
+    if os.path.exists(plan_path):
+        try:
+            plan_pending = load_json(plan_path).get('pending_targets', 0) or 0
+        except (AttributeError, TypeError):
+            plan_pending = 0
+    if applied or rejected:
+        parts = [
+            f'✅ 联网核验已回写：确认 {summary_stats.get("confirmed", 0)} / '
+            f'更正 {summary_stats.get("corrected", 0)} / '
+            f'未确认 {summary_stats.get("refuted", 0)}'
+        ]
+        if rejected:
+            parts.append(f'另有 {rejected} 条因缺 source_urls 被拒'
+                         '（按 references/verification-prompt.md 补办）')
+        if pending_count:
+            parts.append(f'仍 {pending_count} 条待核')
+        html_parts.append(
+            f'<div class="banner banner-ok">{"；".join(parts)}。</div>')
+    elif plan_pending:
+        html_parts.append(f"""
+<div class="banner banner-warn">
+  ⚠ 验证计划存在（{plan_pending} 条待核）但联网核验从未回写：
+  results/_verification_summary.json 缺失，或 --apply 全部被拒。
+  请按 references/verification-prompt.md 执行 Step 4 后再交付。
+</div>""")
 
     # ── Executive Summary ──
     html_parts.append('<div class="stats-grid">')

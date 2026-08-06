@@ -22,9 +22,18 @@ import os
 import re
 import sys
 from datetime import datetime
+from pathlib import Path
 
-# 官方来源标记（reason 中出现即可视为有联网出处）
-EVIDENCE_MARKERS = ('http', '官网', '官方', '新华社', '人民日报', '国新办', '白皮书', '部委')
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from review_state import (  # noqa: E402
+    finding_query,
+    has_authoritative_source,
+    query_fingerprint,
+    write_json_atomic,
+)
 
 # 事实型：必须联网核实（无出处不得自动修订）
 WEB_EVIDENCE_TYPES = {'policy_alignment', 'leader_speech', 'quote_accuracy', 'concept_error'}
@@ -55,19 +64,15 @@ def load_paragraphs(path):
 def has_evidence(issue):
     """类型感知证据检查。
 
-    事实型 → 必须 URL 或官方来源标记；
-    自证型 → URL / 官方来源 / 书稿内部对照依据 任一即可。
+    事实型 → 必须真实 URL（与 verify 侧 has_authoritative_source 完全一致：
+             reason 里的「官方/部委/新华社」等文字标记不再算证据，防无出处自动改文）；
+    自证型 → 真实 URL 或书稿内部对照依据 任一即可。
     """
-    urls = issue.get('source_urls') or []
-    if urls:
-        return True
-    reason = str(issue.get('reason') or '')
-    if any(mk in reason for mk in EVIDENCE_MARKERS):
-        return True
     it = str(issue.get('issue_type') or '')
     if it in SELF_EVIDENT_TYPES:
-        return any(mk in reason for mk in INTERNAL_EVIDENCE_MARKERS)
-    return False
+        return has_authoritative_source(issue) or any(
+            mk in str(issue.get('reason') or '') for mk in INTERNAL_EVIDENCE_MARKERS)
+    return has_authoritative_source(issue)
 
 
 def parse_pn(issue):
@@ -89,49 +94,61 @@ def gate(output_dir, no_gate=False):
     doc_txt = os.path.join(output_dir, '_document_text.txt')
     paras = load_paragraphs(doc_txt) if os.path.exists(doc_txt) else {}
 
-    total = downgraded = 0
+    total = downgraded = fingerprinted = 0
     decisions = []
     for iss in issues:
-        if iss.get('fix_class') != 'must_fix':
+        if not isinstance(iss, dict):
             continue
-        total += 1
-        reasons = []
-        if not has_evidence(iss):
-            reasons.append('无出处证据(source_urls/官方来源)')
-        cur = str(iss.get('current') or '')
-        pn = parse_pn(iss)
-        if pn is None:
-            reasons.append('location 缺 P 号')
-        elif cur not in paras.get(pn, ''):
-            reasons.append(f'current 非 P{pn} 接受态子串')
-        if reasons:
-            downgraded += 1
-            decisions.append({
-                'location': iss.get('location'),
-                'issue_type': iss.get('issue_type', ''),
-                'current': cur[:50],
-                'suggested': str(iss.get('suggested') or '')[:50],
-                'reasons': reasons,
-            })
-            if not no_gate:
-                iss['fix_class'] = 'verify'
-                iss['reason'] = f"{iss.get('reason', '')} | 证据门禁: {'; '.join(reasons)}"
+        if iss.get('fix_class') == 'must_fix':
+            total += 1
+            reasons = []
+            if not has_evidence(iss):
+                reasons.append('无出处证据(source_urls/官方来源)')
+            cur = str(iss.get('current') or '')
+            pn = parse_pn(iss)
+            if pn is None:
+                reasons.append('location 缺 P 号')
+            elif cur not in paras.get(pn, ''):
+                reasons.append(f'current 非 P{pn} 接受态子串')
+            if reasons:
+                downgraded += 1
+                decisions.append({
+                    'location': iss.get('location'),
+                    'issue_type': iss.get('issue_type', ''),
+                    'current': cur[:50],
+                    'suggested': str(iss.get('suggested') or '')[:50],
+                    'reasons': reasons,
+                })
+                if not no_gate:
+                    iss['fix_class'] = 'verify'
+                    iss['reason'] = f"{iss.get('reason', '')} | 证据门禁: {'; '.join(reasons)}"
+                    if any(reason.startswith('无出处证据') for reason in reasons):
+                        iss['needs_verification'] = True
+                        iss.setdefault(
+                            'verification_query',
+                            f"{iss.get('current', '')} {iss.get('issue_type', '')}".strip(),
+                        )
 
-    if not no_gate and downgraded:
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        if not no_gate and iss.get('needs_verification'):
+            fingerprint = query_fingerprint(finding_query(iss))
+            if fingerprint and iss.get('verification_fingerprint') != fingerprint:
+                iss['verification_fingerprint'] = fingerprint
+                fingerprinted += 1
+
+    if not no_gate and (downgraded or fingerprinted):
+        write_json_atomic(path, data)
 
     report = {
         'gate_applied': not no_gate,
         'total_must_fix': total,
         'kept': total - downgraded,
         'downgraded': downgraded,
+        'fingerprints_written': fingerprinted,
         'decisions': decisions,
         'timestamp': datetime.now().isoformat(),
     }
     report_path = os.path.join(output_dir, '_online_gate_report.json')
-    with open(report_path, 'w', encoding='utf-8') as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
+    write_json_atomic(report_path, report)
 
     print(f'证据门禁: {total} must_fix → kept {total - downgraded} / downgraded {downgraded}')
     if no_gate:
