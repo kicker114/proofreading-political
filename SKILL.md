@@ -38,8 +38,10 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 关键词扫描 | `POLITICAL_DIR/scripts/scan_political.py` | **Phase 1** |
 | 联网查证 | `POLITICAL_DIR/scripts/verify_political.py` | **Phase 3** |
 | 联网审校协议 | `POLITICAL_DIR/references/online-review-prompt.md` | **联网通读审校 Pass** agent prompt（七维） |
-| 联网调度 | `POLITICAL_DIR/scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` |
-| 联网编排 | `POLITICAL_DIR/.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（自动并行） |
+| 联网核实协议 | `POLITICAL_DIR/references/verification-prompt.md` | **Phase 3 联网查证** agent prompt（强制 source_urls + 指纹回写） |
+| 联网调度 | `POLITICAL_DIR/scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` + `--list --json` 状态 + `--check-coverage` 覆盖门禁 |
+| 联网编排 | `POLITICAL_DIR/.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 3，可续跑） |
+| 状态/哈希工具 | `POLITICAL_DIR/scripts/review_state.py` | 共享：source/chunk SHA-256、结果 envelope 校验、旧格式识别、查询指纹、原子写 |
 | 证据门禁 | `POLITICAL_DIR/scripts/gate_online_findings.py` | 联网 findings 门禁（无出处 must_fix 降级 verify） |
 | 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
 
@@ -152,32 +154,42 @@ python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
 - **重要文件引述核查（重点）**：党的重要文献/政府工作报告/白皮书/法律条文等引述**必须联网核查原文**，不一致按原文改正
 
 ```
-# 1. 生成调度计划（书稿画像 agent + 每 chunk 联网 agent）
+# 1. 生成哈希绑定的调度计划；空 issues 也算完成
 python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --model flash
+python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --list --json
 
 # 2. 执行 _online_review_plan.txt：
-#    - 先派发 Agent 0 书稿画像（读全文 → _online_book_profile.md，判断时效性语境）
-#    - 再逐批派发 chunk agents（≤3 并发、即时补位）→ chunks/political_online_chunk{N}.json
+#    - 先派发 Agent 0 书稿画像（按 source SHA-256 缓存）
+#    - 再逐批派发待执行 chunk agents（≤3 并发、即时补位）→ chunks/political_online_chunk{N}.json
 #    每个 agent 按 references/online-review-prompt.md 七维审校，
-#    用 web_search / web_fetch 联网核实官方来源，source_urls 必填；未查到出处不得标 must_fix。
+#    用 web_search / web_fetch 联网核实官方来源；结果必须带 source/chunk SHA-256，
+#    未查到出处不得标 must_fix。
 
-# 3. 合并 + 证据门禁
+# 3. 覆盖检查 + 合并 + 证据门禁
+python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --check-coverage --require-phase2
+#   ↑ 硬性门禁（默认流程已含 Phase 2，不额外增加模型调用）：
+#     · 每个 chunk 必须有哈希绑定结果；旧格式（无 schema/哈希 envelope）视同缺失 → 先补跑
+#     · 政治命中 chunk 的 Phase 2 必须全覆盖；缺口 exit 1，列出缺失 chunk 供补跑
+#     · 无政治命中（Phase 2 候选为空）自动通过，不误卡中性书稿
 python3 $PUB_DIR/scripts/merge_results.py output_political_{docname}
 python3 $POLITICAL_DIR/scripts/gate_online_findings.py output_political_{docname}
 ```
 → `results/political_online.json`（must_fix 已过证据门禁）+ `_online_gate_report.json`（审计）
 
-**方式 B（推荐，workflow 一键）**：人工派发可改为调用 `.claude/workflows/online-review.js`，由 workflow 自动并行派发画像 agent + Phase2 评估 + 每 chunk 七维联网 agent（带进度树与 resume 续跑缓存）：
+**方式 B（推荐，workflow 一键）**：将 `--list --json` 输出中的 `source_sha256`、`chunk_sha256`、`online.pending` 和 `phase2.pending` 传入 `.claude/workflows/online-review.js`。workflow 采用滚动并发 3；哈希匹配的画像和合法空结果不会重复执行：
 ```
-# 用 dispatch --list 拿到 chunk 编号（含政治命中 chunk 供 Phase2）
+# 用 dispatch --list --json 拿到哈希、待执行 chunk 和政治命中 chunk
 python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --list
 
 # 在项目目录 claude 会话内调用
 Workflow({name: 'online-review',
           args: { outputDir: 'output_political_{docname}',
                   projectDir: '<POLITICAL_DIR 绝对路径>',
-                  chunks: [1, 2, ...],       # 全部 chunk
-                  p2Chunks: [命中chunk],      # Phase2 覆盖（可选）
+                  sourceSha256: '<--list --json 的 source_sha256>',
+                  chunkSha256: { '1': '<chunk 1 hash>' },
+                  pendingOnline: [1, 2, ...],
+                  pendingPhase2: [命中chunk],
+                  profileCached: false,
                   model: 'flash' }})
 ```
 workflow 完成后回到方式 A 的第 3 步（merge + gate）+ Step 7 写回。
@@ -190,12 +202,18 @@ workflow 完成后回到方式 A 的第 3 步（merge + gate）+ Step 7 写回�
 ```
 # Phase 1: 收集 needs_verification 项并聚类
 python3 $POLITICAL_DIR/scripts/verify_political.py output_political_{docname} --collect
+# → _verification_plan.json（含每条 query 的 fingerprint 和全部同指纹 targets）
 
-# 对每个 cluster 启动 verification agent（带 web_search 工具）
-# 每个 agent 返回：CONFIRMED / CORRECTED / REFUTED
+# Phase 2: 对每个 cluster 启动 verification agent（带 web_search 工具）
+# 按 references/verification-prompt.md 执行：读 _verification_plan.json → 联网核实
+# → 写 _verification_results_{topic}.json（每个 topic 一个文件，便于分批派发）
+# 强制契约：每条结果必须带非空 source_urls；fingerprint 逐字复制自计划；
+#           无权威来源不输出；REFUTED 也必须有来源；不得虚构 URL。
 
-# Phase 2: 回写验证结果
-python3 $POLITICAL_DIR/scripts/verify_political.py output_political_{docname} --apply <verification_results.json>
+# Phase 3: 回写验证结果（同一指纹扇出到全部目标 findings）
+python3 $POLITICAL_DIR/scripts/verify_political.py output_political_{docname} --apply <_verification_results_{topic}.json>
+# 回写后 results/_verification_summary.json 记录各状态计数；
+# 无 source_urls 的结果会被 rejected_no_source 拒绝（防"白核实"）。
 ```
 
 官方来源优先级：新华社 > 人民日报 > 政府白皮书 > 外交部声明 > 国务院新闻办
@@ -262,8 +280,9 @@ python3 $PUB_DIR/scripts/apply_corrections_officecli.py output_political_{docnam
 - [ ] Step 3.5（可选，`--online`）：dispatch_online_review 完成（`_online_review_plan.txt` 存在）
 - [ ] Step 3.5（可选，`--online`）：书稿画像完成（`_online_book_profile.md` 存在）
 - [ ] Step 3.5（可选，`--online`）：所有 chunk 联网 agent 完成（`chunks/political_online_chunk*.json` 就位）
+- [ ] Step 3.5（可选，`--online`）：`dispatch_online_review.py --check-coverage --require-phase2` 通过（无缺口、无旧格式残留）
 - [ ] Step 3.5（可选，`--online`）：merge + gate 完成（`results/political_online.json` + `_online_gate_report.json` 存在）
-- [ ] Step 4（可选）：verify_political 完成（`_verification_summary.json` 存在）
+- [ ] Step 4（可选）：verify_political 完成——`verify_political.py --check --strict` 通过（无硬缺口），且 `_verification_summary.json` 已回写联网核验结果
 - [ ] Step 5：通用 HTML 报告生成成功
 - [ ] Step 6：政治敏感度专项报告生成成功
 - [ ] Step 7（可选）：DOCX 写回成功

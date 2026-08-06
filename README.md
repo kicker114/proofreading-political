@@ -49,18 +49,28 @@
 ### 执行流程
 
 ```
-# 1. 生成调度计划（书稿画像 agent + 每 chunk 联网 agent）
+# 1. 生成哈希绑定的调度状态（合法空结果也算完成）
 python3 scripts/dispatch_online_review.py output_political_{docname} --model flash
+python3 scripts/dispatch_online_review.py output_political_{docname} --list --json
 
 # 2. 执行 _online_review_plan.txt（或方式 B 用 workflow 一键自动派发）：
-#    - 先派发 Agent 0 书稿画像（读全文 → _online_book_profile.md，含全书术语/职务/引文要点）
-#    - 再逐批派发 chunk agents（≤3 并发）→ chunks/political_online_chunk{N}.json
-#    方式 B（推荐）：Workflow({name: 'online-review', args: {outputDir, projectDir, chunks, p2Chunks}})
-#      由 .claude/workflows/online-review.js 自动并行画像 + Phase2 + 每 chunk 七维 agent
+#    - 画像按 _document_text.txt 的 SHA-256 缓存，哈希不变时不重复读取全文
+#    - chunk 结果必须带 schema、source_sha256、chunk_sha256；issues: [] 也算完成
+#    - workflow 采用滚动并发 3；使用 --list --json 返回的 pending 数组续跑
+#    方式 B（推荐）：把 --list --json 返回的 source_sha256、chunk_sha256、
+#    online.pending、phase2.pending 传给 Workflow({name: 'online-review', args: {...}})
+#      由 .claude/workflows/online-review.js 自动执行画像、Phase2 和七维联网审校
 
-# 3. 合并 + 证据门禁
+# 3. 覆盖检查 + 合并 + 证据门禁
+python3 scripts/dispatch_online_review.py output_political_{docname} --check-coverage --require-phase2
+#   ↑ 硬性门禁：每个 chunk 须有哈希绑定结果，旧格式视同缺失；政治命中 chunk 的
+#     Phase 2 须全覆盖（无政治命中自动通过）；缺口 exit 1 并列出待补 chunk
 python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/merge_results.py output_political_{docname}
 python3 scripts/gate_online_findings.py output_political_{docname}
+
+# 3.5 联网核验回写检查（Step 4 可选，报告/写回前）
+python3 scripts/verify_political.py output_political_{docname} --check --strict
+#   ↑ 硬性门禁：仍有待核项但验证从未回写（或全部被拒）→ exit 1
 
 # 4. DOCX 写回（自动读入 results/political_online.json）
 #    --revise-classes must_fix,polish：polish 也走字符级修订（2026-08-03 加入）
@@ -75,7 +85,7 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corre
 
 防 V4-flash 联网幻觉直接自动改文，同时保证逻辑/术语/时效类可「直接修订」：
 
-- **事实型**（政策口径/讲话/引述/概念）：`must_fix` 必须有 `source_urls` 或 reason 含官方来源标记（新华社/人民日报/政府白皮书/外交部/国新办）；否则降级 `verify`（待核批注）
+- **事实型**（政策口径/讲话/引述/概念）：`must_fix` 必须有**真实 `source_urls`**（与 Phase 3 核验侧 `has_authoritative_source` 同一标准；reason 里的「官方/部委/新华社」等文字标记不再算证据）；否则降级 `verify`（待核批注）
 - **自证型**（逻辑连贯/术语一致/时效淡化）：证据来自书稿内部前后文，reason 写明「上文P14作X、此处作Y，前后矛盾」等对照依据即可通过
 - 审计报告写 `_online_gate_report.json`（不入 results/，避免被写回引擎误读）
 
@@ -99,12 +109,14 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corre
 | 术语合规映射表 | `references/terminology-mapping.md` | Phase 1b 禁词扫描 |
 | 上下文评估提示词 | `references/political-scan-prompt.md` | Phase 2 agent prompt |
 | **联网审校协议** | `references/online-review-prompt.md` | **联网通读审校 Pass** agent prompt（七维） |
+| **联网核实协议** | `references/verification-prompt.md` | **Phase 3 联网查证** agent prompt（强制 source_urls + 指纹回写） |
 | 关键词扫描 | `scripts/scan_political.py` | Phase 1 |
-| 联网查证 | `scripts/verify_political.py` | Phase 3 |
-| **联网调度** | `scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` |
-| **联网编排** | `.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（自动并行） |
+| 联网查证 | `scripts/verify_political.py` | Phase 3（含 `--check --strict` 覆盖门禁） |
+| **联网调度** | `scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` + `--list --json` 状态 + `--check-coverage` 覆盖门禁 |
+| **联网编排** | `.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 3，可续跑） |
+| **状态/哈希工具** | `scripts/review_state.py` | 共享：source/chunk SHA-256、结果 envelope 校验、旧格式识别、查询指纹、原子写 |
 | **证据门禁** | `scripts/gate_online_findings.py` | 联网 findings 门禁 |
-| 专项报告 | `scripts/generate_political_report.py` | Phase 4 |
+| 专项报告 | `scripts/generate_political_report.py` | Phase 4（含验证覆盖横幅） |
 
 共享脚本（兄弟项目 `proofreading-publish`）：`extract_text.py` / `chunk_text.py` / `merge_results.py` / `generate_report.py` / `apply_corrections_officecli.py`（`PUB_DIR = ../proofreading-publish/.claude/skills/proofread-pub/`）。
 
@@ -117,6 +129,19 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corre
 - **联网通读审校 Pass（`--online`）例外**：V4-flash 联网核实官方来源后，确定问题标 `must_fix`（字符级修订，编辑可逐条接受/拒绝），存疑仍标 `verify`（待核批注）——受证据门禁约束（无出处不得自动改文）
 
 ## 变更记录
+
+### 2026-08-06 — 可续跑加固 + 覆盖门禁 + 核验契约
+
+对齐 Codex《三条审校管线性能诊断与安全优化计划》4.4，并据真实书稿排查补齐遗漏：
+
+- **哈希绑定续跑**（`review_state.py`）：结果必须带 `schema/review_type/chunk/source_sha256/chunk_sha256` envelope，`issues: []` 算完成；画像按源哈希缓存。旧格式（裸 `{"issues":[...]}`）识别为 `legacy` 视同缺失，`--list` 明确提示，杜绝升级后静默整轮重跑
+- **覆盖门禁**（`dispatch_online_review.py --check-coverage --require-phase2`）：每个 chunk 须有哈希绑定结果 + 政治命中 chunk 的 Phase 2 全覆盖（无政治命中自动通过）；缺口 exit 1
+- **Phase 3 核验契约**（`references/verification-prompt.md`）：强制每条核验结果带真实 `source_urls` + `fingerprint` 逐字复制自 `_verification_plan.json`；无来源不输出；`--apply` 按指纹扇出回写全部同指纹 findings，无 URL 结果拒绝（`rejected_no_source`）
+- **核验回写门禁**（`verify_political.py --check --strict`）：仍有待核但从未回写/全部被拒 → exit 1；报告头部加验证覆盖横幅（黄=未回写警告，绿=已回写计数）
+- **证据门禁收紧**：事实型只认真实 URL，reason 中的「官方/部委」文字标记不再算证据，与 Phase 3 侧口径统一
+- 测试 `tests/test_online_review.py`：9 → 25 项，覆盖空结果续跑、哈希绑定、旧格式识别、画像缓存、滚动并发、指纹回写、覆盖门禁、核验门禁、报告横幅
+
+**真实书稿发现**（`output_political_全部书稿_审阅版`）：Phase 3 核验 33 条（含 4 REFUTED、6 CORRECTED）因历史 agent 无输出契约全部无 URL，无法回写；`--check` 如实暴露「74 条待核从未回写」，报告横幅黄警。已交付 DOCX 未错改（该等条目为 verify 批注）。旧书 Phase 2 仅覆盖 4/17 命中 chunk，需补跑。
 
 ### 2026-08-03 — 联网通读审校 Pass（`--online`）
 
