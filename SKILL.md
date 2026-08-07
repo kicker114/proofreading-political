@@ -40,7 +40,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 | 联网审校协议 | `POLITICAL_DIR/references/online-review-prompt.md` | **联网通读审校 Pass** agent prompt（七维） |
 | 联网核实协议 | `POLITICAL_DIR/references/verification-prompt.md` | **Phase 3 联网查证** agent prompt（强制 source_urls + 指纹回写） |
 | 联网调度 | `POLITICAL_DIR/scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` + `--list --json` 状态 + `--check-coverage` 覆盖门禁 |
-| 联网编排 | `POLITICAL_DIR/.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 3，可续跑） |
+| 联网编排 | `POLITICAL_DIR/.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 8（可配），可续跑） |
 | 状态/哈希工具 | `POLITICAL_DIR/scripts/review_state.py` | 共享：source/chunk SHA-256、结果 envelope 校验、旧格式识别、查询指纹、原子写 |
 | 证据门禁 | `POLITICAL_DIR/scripts/gate_online_findings.py` | 联网 findings 门禁（无出处 must_fix 降级 verify） |
 | 专项报告 | `POLITICAL_DIR/scripts/generate_political_report.py` | **Phase 4** |
@@ -60,7 +60,7 @@ description: Full-book political sensitivity & compliance review for foreign man
 ## 执行约束
 
 - **长文本 I/O**：内容走文件，工具调用只传路径
-- **并发**：≤ 3 Agent，即时补位
+- **并发**：≤ 8 Agent（默认，args.maxConcurrency 可配，clamp [1,16]），即时补位
 - **关键词命中上限**：全书最多 2000 条命中，超出仅统计
 - **Cluster 上限**：最多 30 cluster 进入 AI 评估，超出列表示意
 - **输出兼容**：标准 issues[] 格式，与 proofread-pub 管线兼容
@@ -134,7 +134,7 @@ Agent(
 )
 ```
 
-并发 ≤ 3，即时补位。
+并发 ≤ 8（默认，可配），即时补位。
 
 **Step 3b：合并评估结果**
 ```
@@ -160,7 +160,7 @@ python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docna
 
 # 2. 执行 _online_review_plan.txt：
 #    - 先派发 Agent 0 书稿画像（按 source SHA-256 缓存）
-#    - 再逐批派发待执行 chunk agents（≤3 并发、即时补位）→ chunks/political_online_chunk{N}.json
+#    - 再逐批派发待执行 chunk agents（≤8 并发、即时补位）→ chunks/political_online_chunk{N}.json
 #    每个 agent 按 references/online-review-prompt.md 七维审校，
 #    用 web_search / web_fetch 联网核实官方来源；结果必须带 source/chunk SHA-256，
 #    未查到出处不得标 must_fix。
@@ -176,7 +176,7 @@ python3 $POLITICAL_DIR/scripts/gate_online_findings.py output_political_{docname
 ```
 → `results/political_online.json`（must_fix 已过证据门禁）+ `_online_gate_report.json`（审计）
 
-**方式 B（推荐，workflow 一键）**：将 `--list --json` 输出中的 `source_sha256`、`chunk_sha256`、`online.pending` 和 `phase2.pending` 传入 `.claude/workflows/online-review.js`。workflow 采用滚动并发 3；哈希匹配的画像和合法空结果不会重复执行：
+**方式 B（推荐，workflow 一键）**：将 `--list --json` 输出中的 `source_sha256`、`chunk_sha256`、`online.pending` 和 `phase2.pending` 传入 `.claude/workflows/online-review.js`。workflow 采用滚动并发 8（`args.maxConcurrency` 可配，clamp [1,16]）；哈希匹配的画像和合法空结果不会重复执行：
 ```
 # 用 dispatch --list --json 拿到哈希、待执行 chunk 和政治命中 chunk
 python3 $POLITICAL_DIR/scripts/dispatch_online_review.py output_political_{docname} --list
@@ -190,7 +190,8 @@ Workflow({name: 'online-review',
                   pendingOnline: [1, 2, ...],
                   pendingPhase2: [命中chunk],
                   profileCached: false,
-                  model: 'flash' }})
+                  model: 'flash',
+                  maxConcurrency: 8,     # 可选：并发（默认 8，clamp [1,16]）}})
 ```
 workflow 完成后回到方式 A 的第 3 步（merge + gate）+ Step 7 写回。
 

@@ -7,7 +7,7 @@
 
 export const meta = {
   name: 'online-review',
-  description: '可续跑联网审校：画像缓存 + Phase2 + 七维联网审校（滚动并发 3）',
+  description: '可续跑联网审校：画像缓存 + Phase2 + 七维联网审校（滚动并发，默认 8）',
   phases: [
     { title: 'Prep', detail: '书稿画像 + Phase2 政治敏感上下文评估' },
     { title: 'OnlineReview', detail: '每 chunk 七维联网审校' },
@@ -27,7 +27,9 @@ const CHUNK_HASHES = args.chunkSha256 || {}
 const PROFILE_CACHED = args.profileCached === true
 const MODEL = args.model === 'pro' ? 'opus' : 'haiku'
 const RUN_P2 = args.phase2 !== false
-const MAX_CONCURRENCY = 3
+// 并发：默认 8，clamp [1,16]。2026-08-08 压测 DeepSeek 并发墙 ≥1000 无 429，
+// 甜点区 10-30；workflow runtime 硬上限 16。多管线并行时降 4-6，总 subagent ≤32。
+const MAX_CONCURRENCY = Math.min(16, Math.max(1, Number(args.maxConcurrency) || 8))
 
 if (!SOURCE_HASH) {
   throw new Error('缺少 args.sourceSha256（先运行 dispatch_online_review.py --list --json）')

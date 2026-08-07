@@ -591,7 +591,8 @@ class GateAndWorkflowTests(ReviewFixture):
             encoding="utf-8"
         )
         self.assertNotIn("[() => parallel", source)
-        self.assertIn("const MAX_CONCURRENCY = 3", source)
+        # 并发可配：默认 8，clamp [1,16]（2026-08-08 压测 DeepSeek 并发墙 ≥1000）
+        self.assertIn("Math.min(16, Math.max(1, Number(args.maxConcurrency) || 8))", source)
         self.assertIn("runRolling(P2_PENDING", source)
         self.assertIn("source_sha256: SOURCE_HASH", source)
         self.assertIn("chunk_sha256:", source)

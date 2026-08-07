@@ -59,7 +59,7 @@ Outputs `_political_hits.json` (raw hits for clustering) and `results/political_
 
 ### Phase 2 — AI context evaluation
 
-Keyword hits are clustered by `category × chapter`, then each cluster is dispatched to an AI agent for 5-dimension risk scoring (historical_event, historical_figure, sensitive_topic, ideology, data_reliability). Agents read `references/political-scan-prompt.md` as their evaluation protocol. Concurrency ≤ 3.
+Keyword hits are clustered by `category × chapter`, then each cluster is dispatched to an AI agent for 5-dimension risk scoring (historical_event, historical_figure, sensitive_topic, ideology, data_reliability). Agents read `references/political-scan-prompt.md` as their evaluation protocol. Concurrency ≤ 8 (configurable via args.maxConcurrency).
 
 ### Phase 3 — Web verification (`verify_political.py`, optional with `--verify`)
 
@@ -152,7 +152,7 @@ Online review defaults to Flash; `dispatch_online_review.py --model pro` switche
 ## Key design constraints
 
 - **Long-text I/O**: Content always passes through files; agent prompts reference file paths, never inline full text
-- **Agent concurrency**: ≤ 3 agents at any time
+- **Agent concurrency**: ≤ 8 agents at any time (default; args.maxConcurrency, clamp [1,16])
 - **Keyword hit cap**: Max 2000 hits per book (beyond that, statistics only)
 - **Cluster cap**: Max 30 clusters enter AI evaluation (beyond that, listed but skipped)
 - **Output compatibility**: Standard `issues[]` format compatible with the proofread-pub pipeline

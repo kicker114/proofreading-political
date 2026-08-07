@@ -56,7 +56,7 @@ python3 scripts/dispatch_online_review.py output_political_{docname} --list --js
 # 2. 执行 _online_review_plan.txt（或方式 B 用 workflow 一键自动派发）：
 #    - 画像按 _document_text.txt 的 SHA-256 缓存，哈希不变时不重复读取全文
 #    - chunk 结果必须带 schema、source_sha256、chunk_sha256；issues: [] 也算完成
-#    - workflow 采用滚动并发 3；使用 --list --json 返回的 pending 数组续跑
+#    - workflow 采用滚动并发 8（可配）；使用 --list --json 返回的 pending 数组续跑
 #    方式 B（推荐）：把 --list --json 返回的 source_sha256、chunk_sha256、
 #    online.pending、phase2.pending 传给 Workflow({name: 'online-review', args: {...}})
 #      由 .claude/workflows/online-review.js 自动执行画像、Phase2 和七维联网审校
@@ -113,7 +113,7 @@ python3 ../proofreading-publish/.claude/skills/proofread-pub/scripts/apply_corre
 | 关键词扫描 | `scripts/scan_political.py` | Phase 1 |
 | 联网查证 | `scripts/verify_political.py` | Phase 3（含 `--check --strict` 覆盖门禁） |
 | **联网调度** | `scripts/dispatch_online_review.py` | 联网通读审校 Pass：生成 `_online_review_plan.txt` + `--list --json` 状态 + `--check-coverage` 覆盖门禁 |
-| **联网编排** | `.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 3，可续跑） |
+| **联网编排** | `.claude/workflows/online-review.js` | 一键 workflow：画像 + Phase2 + 每 chunk 七维联网审校（滚动并发 8（可配），可续跑） |
 | **状态/哈希工具** | `scripts/review_state.py` | 共享：source/chunk SHA-256、结果 envelope 校验、旧格式识别、查询指纹、原子写 |
 | **证据门禁** | `scripts/gate_online_findings.py` | 联网 findings 门禁 |
 | 专项报告 | `scripts/generate_political_report.py` | Phase 4（含验证覆盖横幅） |
