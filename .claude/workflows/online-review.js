@@ -54,6 +54,33 @@ function resultContract(reviewType, chunk) {
   })
 }
 
+// 指数退避重试：agent 失败时按 15s/45s(+±30% 抖动) 重试，最多 3 次。
+// 对齐 ai-proofread 的 API 重试（DeepSeek 高负载时空响应/慢响应常是时点性抖动，
+// 等 15s/45s 跨过典型劣化窗口后重试命中率高；review_state checkpoint 已在哈希绑定）。
+const AGENT_RETRIES = 3
+const AGENT_RETRY_DELAYS = [15, 45]
+function jitter(seconds) { return seconds * (0.7 + Math.random() * 0.6) }
+
+async function agentWithRetry(label, runItem) {
+  let lastErr = null
+  for (let attempt = 1; attempt <= AGENT_RETRIES; attempt++) {
+    try {
+      const result = await runItem()
+      if (result) return result
+      lastErr = 'agent 返回空'
+    } catch (err) {
+      lastErr = String(err && err.message || err)
+    }
+    if (attempt < AGENT_RETRIES) {
+      const delay = jitter(AGENT_RETRY_DELAYS[Math.min(attempt - 1, AGENT_RETRY_DELAYS.length - 1)])
+      log(`${label} 第 ${attempt} 次失败（${lastErr}），${delay.toFixed(0)}s 后重试`)
+      await new Promise(resolve => setTimeout(resolve, delay * 1000))
+    }
+  }
+  log(`${label} 重试 ${AGENT_RETRIES} 次仍失败：${lastErr}（可续跑，补跑该 chunk）`)
+  return null
+}
+
 // Three workers pull the next item as soon as they finish: this is rolling,
 // rather than fixed batches that wait for the slowest task in each batch.
 async function runRolling(items, runItem) {
@@ -64,7 +91,8 @@ async function runRolling(items, runItem) {
     while (true) {
       const index = cursor++
       if (index >= items.length) return results
-      results.push(await runItem(items[index]))
+      const item = items[index]
+      results.push(await agentWithRetry(`chunk-${item}`, () => runItem(item)))
     }
   }
   const workers = Array.from(
